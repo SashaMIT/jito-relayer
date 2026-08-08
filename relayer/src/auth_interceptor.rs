@@ -125,8 +125,44 @@ impl Interceptor for AuthInterceptor {
     fn call(&mut self, mut req: Request<()>) -> Result<Request<()>, Status> {
         let jwt_token = self.jwt_from_header(req.metadata())?;
         let claims: Claims = jwt_token.claims().into();
+        // Signature verification alone does not enforce TTL. refresh_access_token
+        // already rejects expired refresh tokens; Relayer RPCs must do the same
+        // for access tokens (get_tpu_configs / subscribe_packets).
+        if claims.is_expired() {
+            return Err(Status::permission_denied(
+                "Client access_token has expired, please refresh or generate a new auth challenge.",
+            ));
+        }
         req.extensions_mut().insert(claims.client_pubkey);
 
         Ok(req)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+    use std::ops::{Add, Sub};
+    use chrono::Duration;
+
+    fn sample_claims(expires_at_utc: NaiveDateTime) -> Claims {
+        Claims {
+            client_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            client_pubkey: Pubkey::new_unique(),
+            expires_at_utc,
+        }
+    }
+
+    #[test]
+    fn claims_is_expired_rejects_past_expiry() {
+        let claims = sample_claims(Utc::now().naive_utc().sub(Duration::seconds(1)));
+        assert!(claims.is_expired());
+    }
+
+    #[test]
+    fn claims_is_expired_allows_future_expiry() {
+        let claims = sample_claims(Utc::now().naive_utc().add(Duration::seconds(60)));
+        assert!(!claims.is_expired());
     }
 }
